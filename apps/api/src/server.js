@@ -6,7 +6,9 @@ const cors = require('cors');
 const organizationRoutes = require('./routes/organizationRoutes');
 const authRoutes = require('./routes/authRoutes');
 const { protect } = require('./middleware/authMiddleware');
+const userRoutes = require('./routes/userRoutes');
 const authorizeRoles = require('./middleware/roleMiddleware');
+const ticketRoutes = require('./routes/ticketRoutes');
 
 
 const mongoose = require('mongoose');
@@ -19,6 +21,8 @@ app.use(express.json());
 
 app.use('/api/organizations', organizationRoutes);
 app.use('/api/auth', authRoutes);
+app.use('/api/users', userRoutes);
+app.use('/api/tickets', ticketRoutes);
 
 
 app.get('/', (req, res) => {
