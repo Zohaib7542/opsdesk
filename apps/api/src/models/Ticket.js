@@ -72,7 +72,26 @@ const ticketSchema = new mongoose.Schema(
     resolvedAt: {
       type: Date,
       default: null
-    }
+    },
+    firstResponseDueAt: {
+      type: Date,
+      default: null,
+    },
+
+    resolutionDueAt: {
+      type: Date,
+      default: null,
+    },
+
+    firstRespondedAt: {
+      type: Date,
+      default: null,
+    },
+
+    escalatedAt: {
+      type: Date,
+      default: null,
+    },
   },
   {
     timestamps: true
@@ -102,6 +121,17 @@ ticketSchema.index({
   organizationId: 1,
   assignedTo: 1,
   status: 1
+});
+ticketSchema.index({
+  organizationId: 1,
+  resolutionDueAt: 1,
+  status: 1,
+});
+
+ticketSchema.index({
+  organizationId: 1,
+  firstResponseDueAt: 1,
+  firstRespondedAt: 1,
 });
 
 module.exports = mongoose.model('Ticket', ticketSchema);

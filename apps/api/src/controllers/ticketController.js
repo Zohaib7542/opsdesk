@@ -2,16 +2,27 @@ const Ticket = require('../models/Ticket');
 const User = require('../models/User');
 const mongoose = require('mongoose');
 const generateTicketNumber = require('../utils/generateTicketNumber');
+const TicketActivity = require('../models/TicketActivity');
+const getSlaDeadlines = require("../utils/getSlaDeadlines");
+const {
+  createNotification,
+} = require("../services/notificationService");
 
+const STATUS_TRANSITIONS = {
+  open: ['in_progress'],
+  in_progress: ['resolved'],
+  resolved: ['in_progress', 'closed'],
+  closed: []
+};
 
 const createTicket = async (req, res) => {
   try {
     const {
       title,
       description,
-      category,
-      priority
+      category
     } = req.body;
+    const priority = req.body.priority || 'medium';
 
     // Validate input
     if (!title || !description) {
@@ -64,6 +75,8 @@ const createTicket = async (req, res) => {
       });
     }
 
+    const deadlines = getSlaDeadlines(priority);
+
     // Generate ticket number
     const ticketNumber = await generateTicketNumber(
       req.user.organizationId
@@ -76,8 +89,17 @@ const createTicket = async (req, res) => {
       title: title.trim(),
       description: description.trim(),
       category: category || 'other',
-      priority: priority || 'medium',
-      requesterId: req.user.id
+      priority,
+      requesterId: req.user.id,
+      firstResponseDueAt: deadlines.firstResponseDueAt,
+      resolutionDueAt: deadlines.resolutionDueAt
+    });
+    await TicketActivity.create({
+      organizationId: req.user.organizationId,
+      ticketId: ticket._id,
+      performedBy: req.user.id,
+      action: 'created',
+      description: 'Ticket was created'
     });
 
     return res.status(201).json({
@@ -85,6 +107,7 @@ const createTicket = async (req, res) => {
       message: 'Ticket created successfully',
       data: ticket
     });
+    
 
   } catch (error) {
     console.error('Create ticket error:', error.message);
@@ -238,21 +261,10 @@ const assignTicket = async (req, res) => {
       });
     }
 
-    const ticket = await Ticket.findOneAndUpdate(
-      {
-        _id: id,
-        organizationId: req.user.organizationId
-      },
-      {
-        $set: { assignedTo: agent._id }
-      },
-      {
-        new: true,
-        runValidators: true
-      }
-    )
-      .populate('requesterId', 'name email')
-      .populate('assignedTo', 'name email');
+    const ticket = await Ticket.findOne({
+      _id: id,
+      organizationId: req.user.organizationId
+    });
 
     if (!ticket) {
       return res.status(404).json({
@@ -260,6 +272,34 @@ const assignTicket = async (req, res) => {
         message: 'Ticket not found'
       });
     }
+
+    const oldAssignedTo = ticket.assignedTo;
+    ticket.assignedTo = agent._id;
+    await ticket.save();
+
+    await TicketActivity.create({
+      organizationId: req.user.organizationId,
+      ticketId: ticket._id,
+      performedBy: req.user.id,
+      action: 'assigned',
+      oldValue: oldAssignedTo
+        ? oldAssignedTo.toString()
+        : null,
+      newValue: agent._id.toString(),
+      description: 'Ticket assigned to an agent'
+    });
+
+    await createNotification({
+      organizationId: ticket.organizationId,
+      recipientId: ticket.assignedTo,
+      ticketId: ticket._id,
+      type: "ticket_assigned",
+      title: "New ticket assigned",
+      message: `You have been assigned ticket ${ticket.ticketNumber}`,
+    });
+
+    await ticket.populate('requesterId', 'name email');
+    await ticket.populate('assignedTo', 'name email');
 
     return res.status(200).json({
       success: true,
@@ -323,6 +363,7 @@ const updateTicketStatus = async (req, res) => {
       });
     }
 
+    const oldStatus = ticket.status;
     ticket.status = status;
 
     if (status === 'resolved') {
@@ -332,6 +373,26 @@ const updateTicketStatus = async (req, res) => {
     }
 
     await ticket.save();
+
+    if (oldStatus !== status) {
+      await TicketActivity.create({
+        organizationId: req.user.organizationId,
+        ticketId: ticket._id,
+        performedBy: req.user.id,
+        action: 'status_changed',
+        oldValue: oldStatus,
+        newValue: status,
+        description: `Ticket status changed from ${oldStatus} to ${status}`
+      });
+    }
+    await createNotification({
+      organizationId: ticket.organizationId,
+      recipientId: ticket.requesterId,
+      ticketId: ticket._id,
+      type: "ticket_status_changed",
+      title: "Ticket status updated",
+      message: `Your ticket ${ticket.ticketNumber} is now ${ticket.status}`,
+    });
 
     return res.status(200).json({
       success: true,
@@ -349,10 +410,116 @@ const updateTicketStatus = async (req, res) => {
   }
 };
 
+const updateTicketPriority = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { priority } = req.body;
+
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid ticket ID'
+      });
+    }
+
+    const allowedPriorities = ['low', 'medium', 'high', 'critical'];
+
+    if (!allowedPriorities.includes(priority)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid ticket priority'
+      });
+    }
+
+    const ticket = await Ticket.findOne({
+      _id: id,
+      organizationId: req.user.organizationId
+    });
+
+    if (!ticket) {
+      return res.status(404).json({
+        success: false,
+        message: 'Ticket not found'
+      });
+    }
+
+    const oldPriority = ticket.priority;
+
+    if (oldPriority !== priority) {
+      const deadlines = getSlaDeadlines(priority);
+      ticket.priority = priority;
+      ticket.firstResponseDueAt = deadlines.firstResponseDueAt;
+      ticket.resolutionDueAt = deadlines.resolutionDueAt;
+      await ticket.save();
+
+      await TicketActivity.create({
+        organizationId: req.user.organizationId,
+        ticketId: ticket._id,
+        performedBy: req.user.id,
+        action: 'priority_changed',
+        oldValue: oldPriority,
+        newValue: priority,
+        description: `Ticket priority changed from ${oldPriority} to ${priority}`
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: 'Ticket priority updated successfully',
+      data: ticket
+    });
+  } catch (error) {
+    console.error('Update ticket priority error:', error.message);
+
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to update ticket priority'
+    });
+  }
+};
+
+const getOverdueTickets = async (req, res) => {
+  try {
+    const now = new Date();
+
+    const query = {
+      organizationId: req.user.organizationId,
+      status: { $in: ["open", "in_progress"] },
+      resolutionDueAt: { $lt: now },
+    };
+
+    // Agents only see their assigned tickets.
+    if (req.user.role === "agent") {
+      query.assignedTo = req.user.id;
+    }
+
+    // Requesters only see their own tickets.
+    if (req.user.role === "requester") {
+      query.requesterId = req.user.id;
+    }
+
+    const tickets = await Ticket.find(query)
+      .populate("requesterId", "name email")
+      .populate("assignedTo", "name email")
+      .sort({ resolutionDueAt: 1 });
+
+    return res.status(200).json({
+      count: tickets.length,
+      tickets,
+    });
+  } catch (error) {
+    return res.status(500).json({
+      message: error.message,
+    });
+  }
+};
+
 module.exports = {
   createTicket,
   getAllTickets,
   getTicketById,
   assignTicket,
-  updateTicketStatus
+  updateTicketStatus,
+  updateTicketPriority,
+  getOverdueTickets
 };

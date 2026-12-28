@@ -6,7 +6,9 @@ const {
   getAllTickets,
   getTicketById,
   assignTicket,
-  updateTicketStatus
+  updateTicketStatus,
+  updateTicketPriority,
+  getOverdueTickets
 } = require('../controllers/ticketController');
 
 const { protect } = require('../middleware/authMiddleware');
@@ -28,6 +30,12 @@ router.post('/', createTicket);
 // List tickets
 router.get('/', getAllTickets);
 
+router.get(
+  "/overdue",
+  authorizeRoles("owner", "admin", "agent", "requester"),
+  getOverdueTickets
+);
+
 // Get individual ticket
 router.get('/:id', getTicketById);
 
@@ -43,6 +51,13 @@ router.patch(
   '/:id/status',
   authorizeRoles('owner', 'admin', 'agent'),
   updateTicketStatus
+);
+
+router.patch(
+  "/:id/priority",
+  protect,
+  authorizeRoles("owner", "admin"),
+  updateTicketPriority
 );
 
 module.exports = router;
