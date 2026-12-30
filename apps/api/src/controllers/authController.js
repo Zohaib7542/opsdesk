@@ -2,7 +2,16 @@
 const User = require('../models/User');
 const Organization = require('../models/Organization');
 const bcrypt = require('bcryptjs');
-const jwt = require('jsonwebtoken');
+const RefreshSession = require("../models/RefreshSession");
+
+const {
+  generateAccessToken,
+  generateRefreshToken,
+  hashToken,
+} = require("../utils/tokenUtils");
+const {
+  createSession,
+} = require("../services/authSessionService");
 
 const login = async (req, res) => {
   try {
@@ -40,6 +49,15 @@ if (!organization) {
       });
     }
 
+    if (
+      user.lockedUntil &&
+      user.lockedUntil > new Date()
+    ) {
+      return res.status(423).json({
+        message: "Account temporarily locked. Try again later.",
+      });
+    }
+
     // 3. Check whether user is active
     if (!user.isActive) {
       return res.status(403).json({
@@ -63,44 +81,43 @@ if (!organization) {
     );
 
     if (!isPasswordCorrect) {
+      user.failedLoginAttempts =
+        (user.failedLoginAttempts || 0) + 1;
+
+      if (user.failedLoginAttempts >= 5) {
+        user.lockedUntil = new Date(
+          Date.now() + 15 * 60 * 1000
+        );
+
+        user.failedLoginAttempts = 0;
+      }
+
+      await user.save();
+
       return res.status(401).json({
         success: false,
         message: 'Invalid email or password'
       });
     }
 
-    // 6. Generate JWT
-    const token = jwt.sign(
-      {
-        sub: user._id.toString(),
-        organizationId: user.organizationId.toString(),
-        role: user.role
-      },
-      process.env.JWT_SECRET,
-      {
-        expiresIn: process.env.JWT_EXPIRES_IN || '15m',
-        issuer: 'opsdesk-api',
-        audience: 'opsdesk-client'
-      }
-    );
+    user.failedLoginAttempts = 0;
+    user.lockedUntil = null;
+    await user.save();
 
-    // 7. Return successful response
+    const session = await createSession(user);
+
     return res.status(200).json({
-      success: true,
       message: 'Login successful',
-      data: {
-        token,
-        tokenType: 'Bearer',
-        expiresIn: process.env.JWT_EXPIRES_IN || '15m',
-        user: {
-          id: user._id,
-          name: user.name,
-          email: user.email,
-          role: user.role,
-          organizationId: user.organizationId,
-          organizationName: organization.name
-        }
-      }
+      user: {
+        id: user._id,
+        name: user.name,
+        email: user.email,
+        role: user.role,
+        organizationId: user.organizationId,
+      },
+      accessToken: session.accessToken,
+      refreshToken: session.refreshToken,
+      expiresAt: session.expiresAt,
     });
 
   } catch (error) {
@@ -112,7 +129,129 @@ if (!organization) {
     });
   }
 };
+const refreshAccessToken = async (req, res) => {
+  try {
+    const { refreshToken } = req.body;
+
+    if (!refreshToken) {
+      return res.status(400).json({
+        message: "Refresh token is required",
+      });
+    }
+
+    const oldHash = hashToken(refreshToken);
+
+    const session = await RefreshSession.findOne({
+      tokenHash: oldHash,
+      revokedAt: null,
+      expiresAt: { $gt: new Date() },
+    });
+
+    if (!session) {
+      return res.status(401).json({
+        message: "Invalid or expired refresh token",
+      });
+    }
+
+    const user = await User.findOne({
+      _id: session.userId,
+      organizationId: session.organizationId,
+      isActive: true,
+    });
+
+    if (!user) {
+      return res.status(401).json({
+        message: "User is inactive or unavailable",
+      });
+    }
+
+    // Rotate the refresh token.
+    const newRefreshToken = generateRefreshToken();
+
+    const newExpiresAt = new Date(
+      Date.now() + 7 * 24 * 60 * 60 * 1000
+    );
+
+    // Atomically revoke the old session.
+    const revoked = await RefreshSession.findOneAndUpdate(
+      {
+        _id: session._id,
+        tokenHash: oldHash,
+        revokedAt: null,
+        expiresAt: { $gt: new Date() },
+      },
+      {
+        $set: {
+          revokedAt: new Date(),
+        },
+      },
+      {
+        new: true,
+      }
+    );
+
+    if (!revoked) {
+      return res.status(401).json({
+        message: "Refresh token has already been used",
+      });
+    }
+
+    await RefreshSession.create({
+      userId: user._id,
+      organizationId: user.organizationId,
+      tokenHash: hashToken(newRefreshToken),
+      expiresAt: newExpiresAt,
+    });
+
+    const accessToken = generateAccessToken(user);
+
+    return res.status(200).json({
+      accessToken,
+      refreshToken: newRefreshToken,
+      expiresAt: newExpiresAt,
+    });
+  } catch (error) {
+    return res.status(500).json({
+      message: "Unable to refresh access token",
+    });
+  }
+};
+const logout = async (req, res) => {
+  try {
+    const { refreshToken } = req.body;
+
+    if (!refreshToken) {
+      return res.status(400).json({
+        message: "Refresh token is required",
+      });
+    }
+
+    await RefreshSession.updateOne(
+      {
+        userId: req.user.id,
+        organizationId: req.user.organizationId,
+        tokenHash: hashToken(refreshToken),
+        revokedAt: null,
+      },
+      {
+        $set: {
+          revokedAt: new Date(),
+        },
+      }
+    );
+
+    return res.status(200).json({
+      message: "Logged out successfully",
+    });
+  } catch (error) {
+    return res.status(500).json({
+      message: "Logout failed",
+    });
+  }
+};
 
 module.exports = {
-  login
+  login,
+  refreshAccessToken,
+  logout,
 };

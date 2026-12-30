@@ -7,6 +7,10 @@ const getSlaDeadlines = require("../utils/getSlaDeadlines");
 const {
   createNotification,
 } = require("../services/notificationService");
+const {
+  scheduleSlaJobs,
+  cancelSlaJobs,
+} = require("../queues/slaQueue");
 
 const STATUS_TRANSITIONS = {
   open: ['in_progress'],
@@ -101,6 +105,7 @@ const createTicket = async (req, res) => {
       action: 'created',
       description: 'Ticket was created'
     });
+    await scheduleSlaJobs(ticket);
 
     return res.status(201).json({
       success: true,
@@ -451,6 +456,13 @@ const updateTicketPriority = async (req, res) => {
       ticket.firstResponseDueAt = deadlines.firstResponseDueAt;
       ticket.resolutionDueAt = deadlines.resolutionDueAt;
       await ticket.save();
+
+      if (
+        ticket.status !== "resolved" &&
+        ticket.status !== "closed"
+      ) {
+        await scheduleSlaJobs(ticket);
+      }
 
       await TicketActivity.create({
         organizationId: req.user.organizationId,

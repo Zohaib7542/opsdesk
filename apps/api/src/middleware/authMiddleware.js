@@ -19,16 +19,12 @@ const protect = (req, res, next) => {
     // Verify token
     const decoded = jwt.verify(
       token,
-      process.env.JWT_SECRET,
-      {
-        issuer: 'opsdesk-api',
-        audience: 'opsdesk-client'
-      }
+      process.env.JWT_SECRET
     );
 
     // Attach authenticated identity to request
     req.user = {
-      id: decoded.sub,
+      id: decoded.id,
       organizationId: decoded.organizationId,
       role: decoded.role
     };

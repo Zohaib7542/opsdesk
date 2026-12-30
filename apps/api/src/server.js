@@ -18,6 +18,8 @@ const jwt = require("jsonwebtoken");
 const User = require("./models/User");
 const { setIO } = require("./config/socket");
 const notificationRoutes = require("./routes/notificationRoutes");
+const helmet = require("helmet");
+const { apiLimiter, } = require("./middleware/rateLimitMiddleware");
 
 
 const mongoose = require('mongoose');
@@ -27,6 +29,8 @@ const app = express();
 
 app.use(cors());
 app.use(express.json());
+app.use(helmet());
+app.use(apiLimiter);
 
 const httpServer = http.createServer(app);
 
@@ -47,6 +51,7 @@ app.use('/api/comments', commentRoutes);
 app.use('/api/activities', activityRoutes);
 app.use("/api/dashboard", dashboardRoutes);
 app.use("/api/notifications", notificationRoutes);
+
 
 // Socket.IO authentication middleware
 
